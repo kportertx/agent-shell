@@ -33,6 +33,7 @@
 (eval-when-compile
   (require 'cl-lib))
 (require 'map)
+(require 'seq)
 (require 'agent-shell-faces)
 
 (defvar agent-shell--state)
@@ -342,6 +343,105 @@ Only returns an indicator if enabled and usage data is available."
        (agent-shell--context-usage-indicator-detailed usage context-used context-size))
       (_
        (agent-shell--context-usage-indicator-bar usage context-used context-size)))))
+
+(defun agent-shell--quota-window (duration)
+  "Return DURATION, an ISO 8601 duration, in short form.
+
+For example, \"PT5H\" returns \"5h\", \"P7D\" returns \"7d\" and
+\"PT30M\" returns \"30m\".  Returns nil for anything else."
+  (when (and (stringp duration)
+             (string-match (rx bos "P"
+                               (optional (group (one-or-more digit)) "D")
+                               (optional "T"
+                                         (optional (group (one-or-more digit)) "H")
+                                         (optional (group (one-or-more digit)) "M"))
+                               eos)
+                           duration))
+    (cond ((match-string 1 duration) (concat (match-string 1 duration) "d"))
+          ((match-string 2 duration) (concat (match-string 2 duration) "h"))
+          ((match-string 3 duration) (concat (match-string 3 duration) "m")))))
+
+(defun agent-shell--quota-meters (quota)
+  "Return every meter of QUOTA as a list of (POOL . METER) pairs.
+
+QUOTA is the params of a `quota/status_update' notification.  POOL and
+METER are the ACP alists as received."
+  (seq-mapcat (lambda (pool)
+                (seq-map (lambda (meter) (cons pool meter))
+                         (map-elt pool 'meters)))
+              (map-elt quota 'pools)))
+
+(defun agent-shell--quota-meter-name (pool meter)
+  "Return the short name of METER in POOL.
+
+The plan pool names a meter by its window, for example \"5h\".  Other
+pools lead with the first word of their label, for example \"fable 7d\"
+for the pool labeled \"Fable weekly\"."
+  (string-join
+   (delq nil
+         (list (unless (equal (map-elt pool 'poolId) "plan")
+                 (car (split-string (downcase (or (map-elt pool 'label) "")))))
+               (agent-shell--quota-window (map-elt meter 'window))))
+   " "))
+
+(defun agent-shell--format-quota-indicator (quota)
+  "Return a one-line summary of QUOTA, or nil if no meter has a percentage.
+
+For example, \"5h 51%  7d 82%  fable 7d 0%\".  A meter with status
+\"warning\" is shown in `agent-shell-warning' and any other status
+besides \"ok\" in `agent-shell-error'."
+  (when-let* ((parts (delq nil
+                           (seq-map
+                            (lambda (entry)
+                              (when-let* ((percent (map-elt (cdr entry) 'usedPercent)))
+                                (propertize (format "%s %d%%"
+                                                    (agent-shell--quota-meter-name (car entry) (cdr entry))
+                                                    (round percent))
+                                            'face (pcase (map-elt (cdr entry) 'status)
+                                                    ((or "ok" 'nil) nil)
+                                                    ("warning" 'agent-shell-warning)
+                                                    (_ 'agent-shell-error)))))
+                            (agent-shell--quota-meters quota)))))
+    (string-join parts "  ")))
+
+(defun agent-shell--format-quota (quota)
+  "Return a multi-line description of every meter in QUOTA.
+
+For example:
+
+  5-hour limit: 50.9%, resets Mon Dec 14 03:30
+  Extra usage, Monthly spend limit: 59.4% (ok), 118.73 of 200 USD"
+  (mapconcat
+   (lambda (entry)
+     (let ((pool (car entry))
+           (meter (cdr entry)))
+       (concat (unless (equal (map-elt pool 'poolId) "plan")
+                 (concat (map-elt pool 'label) ", "))
+               (map-elt meter 'label)
+               (when-let* ((percent (map-elt meter 'usedPercent)))
+                 (format ": %s%%" percent))
+               (when-let* ((status (map-elt meter 'status)))
+                 (format " (%s)" status))
+               (when-let* ((used (map-elt meter 'used))
+                           (limit (map-elt meter 'limit)))
+                 (format ", %s of %s%s" used limit
+                         (if-let* ((unit (map-elt meter 'unit)))
+                             (concat " " unit)
+                           "")))
+               (when-let* ((resets-at (map-elt meter 'resetsAt))
+                           (time (ignore-errors (date-to-time resets-at))))
+                 (format ", resets %s" (format-time-string "%a %b %e %H:%M" time))))))
+   (agent-shell--quota-meters quota)
+   "\n"))
+
+(defun agent-shell--quota-indicator ()
+  "Return the quota summary for the current shell, or nil if none was reported.
+
+The text carries the full description from `agent-shell--format-quota'
+as its `help-echo'."
+  (when-let* ((quota (map-elt (agent-shell--state) :quota))
+              (indicator (agent-shell--format-quota-indicator quota)))
+    (propertize indicator 'help-echo (agent-shell--format-quota quota))))
 
 (provide 'agent-shell-usage)
 ;;; agent-shell-usage.el ends here

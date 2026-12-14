@@ -1645,7 +1645,8 @@ through to `acp-make-client')."
                            (cons :context-used 0)
                            (cons :context-size 0)
                            (cons :cost-amount 0.0)
-                           (cons :cost-currency nil)))))
+                           (cons :cost-currency nil)))
+        (cons :quota nil)))
 
 (defvar-local agent-shell--state
     (agent-shell--make-state))
@@ -4442,6 +4443,13 @@ Clears STATE's `:expanded-activity-group'."
             :append t
             :above-last-prompt (not (shell-maker-busy)))
            (map-put! state :last-entry-type nil))))
+        ((equal (map-elt acp-notification 'method) "quota/status_update")
+         (map-put! state :quota (map-elt acp-notification 'params))
+         (agent-shell--update-header-and-mode-line)
+         (agent-shell--emit-event
+          :event 'quota-update
+          :data (list (cons :quota (map-elt state :quota))
+                      (cons :meta (map-nested-elt acp-notification '(params _meta))))))
         ((equal (map-elt acp-notification 'method) "auth/status_update")
          (map-put! state :auth-status
                    (agent-shell--make-auth-status (map-elt acp-notification 'params)))
@@ -7082,6 +7090,7 @@ defaulting to the frame width."
     (:background-mode . ,(frame-parameter nil 'background-mode))
     (:context-indicator . ,(agent-shell--context-usage-indicator))
     (:cost-indicator . ,(agent-shell--cost-indicator))
+    (:quota-indicator . ,(agent-shell--quota-indicator))
     (:busy-indicator-frame . ,(agent-shell--busy-indicator-frame))
     (:position . ,position)
     (:status . ,status)
@@ -7289,6 +7298,9 @@ keeps entries fresh."
                                 "")
                               (if (map-elt header-model :cost-indicator)
                                   (concat " ➤ " (map-elt header-model :cost-indicator))
+                                "")
+                              (if (map-elt header-model :quota-indicator)
+                                  (concat " ➤ " (map-elt header-model :quota-indicator))
                                 "")
                               (if (and (map-elt header-model :status)
                                        (not (map-elt header-model :position)))
@@ -7850,6 +7862,9 @@ Session events:
     :data contains :config-options (normalized list) and :meta
   `usage-update'          - Agent reported context window or cost usage
     :data contains :usage and :meta
+  `quota-update'          - Agent reported its plan quota (rate limit meters)
+    :data contains :quota (the ACP params, with its pools and meters)
+    and :meta
   `auth-status-update'    - Agent reported its authentication state
     :data contains :auth-status (see `agent-shell--make-auth-status')
     and :meta

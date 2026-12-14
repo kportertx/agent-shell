@@ -2779,6 +2779,93 @@ fast: requesting on... done"))
     (should (equal (map-elt (plist-get (car emitted) :data) :meta)
                    '((_claude/rateLimit (status . "allowed")))))))
 
+(defconst agent-shell--test-quota-params
+  '((pools . [((poolId . "plan")
+               (label . "Plan usage")
+               (meters . [((meterId . "five_hour")
+                           (label . "5-hour limit")
+                           (usedPercent . 50.9)
+                           (window . "PT5H")
+                           (resetsAt . "2026-12-14T11:30:00.000Z"))
+                          ((meterId . "seven_day")
+                           (label . "Weekly limit")
+                           (usedPercent . 81.7)
+                           (window . "P7D")
+                           (resetsAt . "2026-12-17T04:00:00.000Z")
+                           (status . "warning"))]))
+              ((poolId . "seven_day_fable")
+               (label . "Fable weekly")
+               (meters . [((meterId . "seven_day")
+                           (label . "Weekly limit")
+                           (usedPercent . 0)
+                           (window . "P7D"))]))
+              ((poolId . "extra_usage")
+               (label . "Extra usage")
+               (meters . [((meterId . "monthly_cap")
+                           (label . "Monthly spend limit")
+                           (usedPercent . 59.4)
+                           (status . "ok")
+                           (used . 118.73)
+                           (limit . 200)
+                           (unit . "USD"))]))]))
+  "Params of a `quota/status_update' notification.")
+
+(ert-deftest agent-shell--quota-update-test ()
+  "Test quota/status_update is stored, emitted and not shown as unhandled."
+  (let ((state (list (cons :quota nil)
+                     (cons :last-activity-time nil)))
+        (acp-logging-enabled t)
+        (emitted nil)
+        (fragments nil))
+    (cl-letf (((symbol-function 'agent-shell--update-header-and-mode-line)
+               #'ignore)
+              ((symbol-function 'agent-shell--update-fragment)
+               (lambda (&rest args)
+                 (push args fragments)))
+              ((symbol-function 'agent-shell--emit-event)
+               (lambda (&rest args)
+                 (push args emitted))))
+      (agent-shell--on-notification
+       :state state
+       :acp-notification `((method . "quota/status_update")
+                           (params . ,agent-shell--test-quota-params))))
+    (should (equal (map-elt state :quota) agent-shell--test-quota-params))
+    (should (equal (plist-get (car emitted) :event) 'quota-update))
+    (should (equal (map-nested-elt (plist-get (car emitted) :data) '(:quota pools))
+                   (map-elt agent-shell--test-quota-params 'pools)))
+    (should-not fragments)))
+
+(ert-deftest agent-shell--format-quota-indicator-test ()
+  "Test `agent-shell--format-quota-indicator' names each meter with a percentage."
+  (should (equal (substring-no-properties
+                  (agent-shell--format-quota-indicator agent-shell--test-quota-params))
+                 "5h 51%  7d 82%  fable 7d 0%  extra 59%"))
+  (should-not (agent-shell--format-quota-indicator nil))
+  (should-not (agent-shell--format-quota-indicator '((pools . [])))))
+
+(ert-deftest agent-shell--format-quota-indicator-face-test ()
+  "Test a meter's status picks the face of its text."
+  (let ((indicator (agent-shell--format-quota-indicator agent-shell--test-quota-params)))
+    (should-not (get-text-property 0 'face indicator))
+    (should (eq (get-text-property (string-search "7d" indicator) 'face indicator)
+                'agent-shell-warning))))
+
+(ert-deftest agent-shell--format-quota-test ()
+  "Test `agent-shell--format-quota' lists every meter with its reset time."
+  (let ((text (agent-shell--format-quota agent-shell--test-quota-params)))
+    (should (string-match-p "5-hour limit: 50.9%, resets " text))
+    (should (string-match-p "Weekly limit: 81.7% (warning), resets " text))
+    (should (string-match-p "Fable weekly, Weekly limit: 0%" text))
+    (should (string-match-p "Extra usage, Monthly spend limit: 59.4% (ok), 118.73 of 200 USD" text))))
+
+(ert-deftest agent-shell--quota-window-test ()
+  "Test `agent-shell--quota-window' shortens ISO 8601 durations."
+  (should (equal (agent-shell--quota-window "PT5H") "5h"))
+  (should (equal (agent-shell--quota-window "P7D") "7d"))
+  (should (equal (agent-shell--quota-window "PT30M") "30m"))
+  (should-not (agent-shell--quota-window nil))
+  (should-not (agent-shell--quota-window "soon")))
+
 (ert-deftest agent-shell--make-auth-status-test ()
   "Test `agent-shell--make-auth-status' skips accounts without a label."
   (should (equal (agent-shell--make-auth-status
