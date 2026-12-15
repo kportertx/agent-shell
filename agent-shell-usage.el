@@ -385,22 +385,28 @@ for the pool labeled \"Fable weekly\"."
    " "))
 
 (defun agent-shell--format-quota-indicator (quota)
-  "Return a one-line summary of QUOTA, or nil if no meter has a percentage.
+  "Return a one-line summary of QUOTA, or nil if there is nothing to show.
 
-For example, \"5h 51%  7d 82%  fable 7d 0%\".  A meter with status
-\"warning\" is shown in `agent-shell-warning' and any other status
-besides \"ok\" in `agent-shell-error'."
+A meter with a percentage shows it, for example \"5h 51%  7d 82%\".  A
+meter without one shows its status instead, for example \"7d exceeded\",
+unless the status is \"ok\".  A meter with status \"warning\" is shown in
+`agent-shell-warning' and any other status besides \"ok\" in
+`agent-shell-error'."
   (when-let* ((parts (delq nil
                            (seq-map
                             (lambda (entry)
-                              (when-let* ((percent (map-elt (cdr entry) 'usedPercent)))
-                                (propertize (format "%s %d%%"
-                                                    (agent-shell--quota-meter-name (car entry) (cdr entry))
-                                                    (round percent))
-                                            'face (pcase (map-elt (cdr entry) 'status)
-                                                    ((or "ok" 'nil) nil)
-                                                    ("warning" 'agent-shell-warning)
-                                                    (_ 'agent-shell-error)))))
+                              (let ((percent (map-elt (cdr entry) 'usedPercent))
+                                    (status (map-elt (cdr entry) 'status)))
+                                (when (or percent (not (member status '(nil "ok"))))
+                                  (propertize (format "%s %s"
+                                                      (agent-shell--quota-meter-name (car entry) (cdr entry))
+                                                      (if percent
+                                                          (format "%d%%" (round percent))
+                                                        status))
+                                              'face (pcase status
+                                                      ((or "ok" 'nil) nil)
+                                                      ("warning" 'agent-shell-warning)
+                                                      (_ 'agent-shell-error))))))
                             (agent-shell--quota-meters quota)))))
     (string-join parts "  ")))
 
